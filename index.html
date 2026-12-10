@@ -366,6 +366,12 @@ textarea.in{resize:none;font-family:inherit}
 /* В бою оставляем фон и аватар, но не показываем ник поверх изображения. */
 #game .pl.bp-bg .nm{display:none!important}
 @media(max-width:430px){#bpass{padding:11px 9px}#bpass .bp-title{font-size:14px}.bg-cell img{height:62px}}
+
+/* Нажатия без синей подсветки и выделения текста */
+*{-webkit-tap-highlight-color:transparent}
+body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+button:focus:not(:focus-visible){outline:none}
 </style>
 
 </head><body>
@@ -1158,7 +1164,8 @@ function drawSlots(){
     const shiftThisSide=SHIFT_AFTER_STEAL===side,oldTops=new Map();
     // Сохраняем экранные позиции оставшихся карт до перерисовки колонки.
     // После кражи они получат новые слоты, и FLIP плавно доведёт их до них.
-    if(shiftThisSide)host.querySelectorAll('.slot[data-key][data-i]').forEach(el=>{
+    const arrivalTop=Array.from(host.querySelectorAll('.slot.incoming')).pop()?.offsetTop;
+    host.querySelectorAll('.slot[data-key][data-i]').forEach(el=>{
       const key=el.dataset.key||'';
       if(key.includes('|card'))oldTops.set(key,layTop(el));
     });
@@ -1178,6 +1185,8 @@ function drawSlots(){
         pend=pendingInboxOf(side);
       }
     }
+    // Если украденная карта уже стоит в самой раскладке, вторую копию внизу не рисуем.
+    pend=pend.filter(p=>!(layout.st||[]).slice(0,capBoardSlots(visualSlotCapacity(side))-1).some(g=>(g||[]).some(m=>m.t===p.t)));
     const dd=rv()?(side==='me'?(opp&&opp.deb):myDeb):null;
     // Колонка имеет фиксированную вместимость: базовые места + реально прибывшая
     // (или летящая) украденная карта − уже покинувшая поле сущность.
@@ -1221,7 +1230,7 @@ function drawSlots(){
         // still не должен выключать появление шестого слота при повторном redraw.
         const still=pv!==undefined&&(pv===f||f==='')&&!sixthActive;
         now[key]=f;
-        return `<div data-i="${i+1}" data-key="${key}" class="slot f r${rar(cI)}${still?' still':''}${dead?' dead':''}${cI<0?' fzc k'+(-cI):''}${FZ.includes(sd+i)?' fz k'+(-FK):''}${FN===sd+i?' fzn k'+(-FK):''}${HL.includes(sd+i)||effOf(side,i,1,layout).combo?' vil':''}${sixthEnter(i)}"${sixthDelay(i)}>${cardHtml(side,i,layout)}</div>`;
+        return `<div data-i="${i+1}" data-key="${key}" class="slot f r${rar(cI)}${still?' still':(!f&&(members||[]).some(m=>String(m.t)[0]==='i')?' land':'')}${dead?' dead':''}${cI<0?' fzc k'+(-cI):''}${FZ.includes(sd+i)?' fz k'+(-FK):''}${FN===sd+i?' fzn k'+(-FK):''}${HL.includes(sd+i)||effOf(side,i,1,layout).combo?' vil':''}${sixthEnter(i)}"${sixthDelay(i)}>${cardHtml(side,i,layout)}</div>`;
       }
       const hit=dd&&!landDone(side)&&AFF(DB[dd.k])&&(DB[dd.k].all||dd.slot===i+1);
       return `<div class="slot${hit&&DB[dd.k].block?' dead':''}${sixthEnter(i)}" data-i="${i+1}" data-key="${side}|ph|${phOrd(i)}"${sixthDelay(i)}><div class="e" style="font-size:26px">?</div>карта ${i+1}${hit?`<div class="bd">${DB[dd.k].e} ${DB[dd.k].block?'выбыл':DB[dd.k].n}</div>`:''}</div>`;
@@ -1242,13 +1251,14 @@ function drawSlots(){
       }catch(enterError){console.warn('Анимация шестого слота недоступна:',enterError)}
     }
     DRAWN[id]=now;
-    if(shiftThisSide){
+    {
       host.querySelectorAll('.slot[data-key][data-i]').forEach(el=>{
         const key=el.dataset.key||'';
-        if(!oldTops.has(key))return;
-        const delta=oldTops.get(key)-layTop(el);
+        const from=oldTops.has(key)?oldTops.get(key):(/\|[^|]*i\d/.test(key)?arrivalTop:undefined);
+        if(from===undefined)return;
+        const delta=from-layTop(el);
         // Анимируем только карты, поднявшиеся после освобождения слота.
-        if(delta>2){
+        if(Math.abs(delta)>2){
           try{
             if(typeof el.animate==='function'){
               el.animate([{transform:`translateY(${delta}px)`},{transform:'translateY(0px)'}],
@@ -1268,7 +1278,7 @@ function drawSlots(){
           }
         }
       });
-      SHIFT_AFTER_STEAL=null;
+      if(shiftThisSide)SHIFT_AFTER_STEAL=null;
     }
   }
   markTargets();
@@ -1526,9 +1536,13 @@ async function stealFly(V,l,stableMembers,ck){
     if(!srcEl||!dstEl){cancelled=true;return false}
     // После однозначного связывания источника и получателя перенос фиксирован;
     // ошибка Web Animations API больше не оставит скрытую карту без получателя.
+    await Promise.allSettled(srcEl.getAnimations().filter(x=>x.animationName==='pop').map(x=>x.finished));
+    if(typeof ck==='function')ck();
     transferResolved=true;
     srcEl.style.visibility='hidden';
-    const a=srcEl.getBoundingClientRect(),b=dstEl.getBoundingClientRect();
+    const box=el=>{const r=el.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight,[tx=0,ty=0]=(getComputedStyle(el).translate||'').split(' ').map(v=>parseFloat(v)||0);
+      return {left:r.left+r.width/2-w/2-tx,top:r.top+r.height/2-h/2-ty,width:w,height:h}};
+    const a=box(srcEl),b=box(dstEl);
     g=document.createElement('div');
     g.className='slot f ghost r'+rar(val);
     g.style.cssText=`position:fixed;left:${a.left}px;top:${a.top}px;width:${a.width}px;height:${a.height}px;margin:0;z-index:80;pointer-events:none;overflow:hidden`;
