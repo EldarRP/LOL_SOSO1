@@ -122,7 +122,7 @@ textarea.in{resize:none;font-family:inherit}
 #game[data-sz="5"] .slot{height:104px}
 
 .scrIn{animation:scrIn .32s ease both}@keyframes scrIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.scrOut{opacity:0!important;transform:translateY(-8px);transition:opacity .18s ease,transform .18s ease}
+.scrOut{animation:scrOut .18s ease both!important}@keyframes scrOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-8px)}}
 #lobby.busy{pointer-events:none}
 #mail{transition:opacity .4s ease,transform .4s ease}
 #mail.off{opacity:0;pointer-events:none;transform:scale(.6)}
@@ -1043,8 +1043,8 @@ const AFF=D=>!!(D&&(D.on||D.block));
 const xN=side=>{const d=side==='me'?myDeb:(opp&&opp.deb);return(d&&DB[d.k]&&DB[d.k].steal)?1:0};
 const nAll=side=>(side==='me'?nMe():nOp())+xN(side);
 const idx=side=>Array.from({length:nAll(side)},(_,i)=>i);
-function effOf(side,i,sh){
-  const T=layT(side,sh),L=T.s;
+function effOf(side,i,sh,drawn){
+  const T=drawn||layT(side,sh),L=T.s;
   const c=L[i];
   if(c==null)return null;
   const inc=((T.st&&T.st[i])||[]).some(m=>m.t[0]==='i');
@@ -1083,8 +1083,8 @@ function cardInnerPen(c,T,slotNo,b=0){
   tags.push('<span style="color:var(--ok)">🦹 похищен</span>');
   return `${face(c,50)}<b style="font-size:11px">${x.n}</b><div class="st">${blocked?'не в бою':stat(st.a,x.a,'⚔')+' '+stat(st.t,x.t,'🧠')+' '+stat(st.d,x.d,'🛡')}</div><div class="bd">${tags.join(' · ')}</div>`;
 }
-function cardHtml(side,i){
-  const e=effOf(side,i,1),c=e.c,x=chr(c),tags=[];
+function cardHtml(side,i,drawn){
+  const e=effOf(side,i,1,drawn),c=e.c,x=chr(c),tags=[];
   // Несколько статусов могут действовать одновременно: например, карта и украдена, и заражена.
   if(e.deb)tags.push(`${e.deb.e} ${e.blocked?'выбыл':e.deb.n}`);
   if(e.inc)tags.push('<span style="color:var(--ok)">🦹 похищен</span>');
@@ -1138,6 +1138,17 @@ function layTop(el){
   }
   return t;
 }
+// Меняем только изменившиеся слоты: у остальных узел остаётся, и анимация не обрывается.
+function patchSlots(host,html){
+  const t=document.createElement('template');t.innerHTML=html;
+  const next=Array.from(t.content.children);
+  next.forEach((n,i)=>{
+    n._sig=n.outerHTML.replace(/ still\b| sixth-slot-enter| style="animation-delay[^"]*"/g,'');
+    const old=host.children[i];
+    if(!old)host.appendChild(n);else if(old._sig!==n._sig)host.replaceChild(n,old);
+  });
+  while(host.children.length>next.length)host.lastElementChild.remove();
+}
 function drawSlots(){
   for(const [id,side] of [['cMe','me'],['cOpp','opp']]){
     // После FLIP не пересоздаём DOM жертвы, пока проигрываются комбо/союз
@@ -1185,7 +1196,7 @@ function drawSlots(){
     if(sixthElapsed()>=680)SIXTH_ENTER_AT[side]=0;
     // Пустые места закреплены за физическим индексом слота: они не бегают при слиянии или доборе.
     const phOrd=i=>i;
-    host.innerHTML=Array.from({length:n},(_,i)=>i).map(i=>{
+    patchSlots(host,Array.from({length:n},(_,i)=>i).map(i=>{
       if(STL.flying===side&&i===n-1)return `<div class="slot incoming${sixthEnter(i)}" data-i="${i+1}"${sixthDelay(i)}><div class="e">🦹</div><i>карта в пути</i></div>`;
       if(i>=base){
         const item=pend[i-base];
@@ -1203,18 +1214,18 @@ function drawSlots(){
         // Стабильный ключ строится по исходным экземплярам карт, а не по номеру повтора персонажа.
         // Это не даёт второй одинаковой карте наследовать анимацию первой после слияния/кражи.
         const key=visualCardKey(side,members,i,cI);
-        const dead=effOf(side,i,1).blocked;
+        const dead=effOf(side,i,1,layout).blocked;
         const f=(FZ.includes(sd+i)?'z'+FK:'')+(FN===sd+i?'n'+FK:'')+(HL.includes(sd+i)?'v':'');
         const pv=prev[key];
         const sixthActive=i===SIZE&&sixthElapsed()<680;
         // still не должен выключать появление шестого слота при повторном redraw.
         const still=pv!==undefined&&(pv===f||f==='')&&!sixthActive;
         now[key]=f;
-        return `<div data-i="${i+1}" data-key="${key}" class="slot f r${rar(cI)}${still?' still':''}${dead?' dead':''}${cI<0?' fzc k'+(-cI):''}${FZ.includes(sd+i)?' fz k'+(-FK):''}${FN===sd+i?' fzn k'+(-FK):''}${HL.includes(sd+i)||effOf(side,i,1).combo?' vil':''}${sixthEnter(i)}"${sixthDelay(i)}>${cardHtml(side,i)}</div>`;
+        return `<div data-i="${i+1}" data-key="${key}" class="slot f r${rar(cI)}${still?' still':''}${dead?' dead':''}${cI<0?' fzc k'+(-cI):''}${FZ.includes(sd+i)?' fz k'+(-FK):''}${FN===sd+i?' fzn k'+(-FK):''}${HL.includes(sd+i)||effOf(side,i,1,layout).combo?' vil':''}${sixthEnter(i)}"${sixthDelay(i)}>${cardHtml(side,i,layout)}</div>`;
       }
       const hit=dd&&!landDone(side)&&AFF(DB[dd.k])&&(DB[dd.k].all||dd.slot===i+1);
       return `<div class="slot${hit&&DB[dd.k].block?' dead':''}${sixthEnter(i)}" data-i="${i+1}" data-key="${side}|ph|${phOrd(i)}"${sixthDelay(i)}><div class="e" style="font-size:26px">?</div>карта ${i+1}${hit?`<div class="bd">${DB[dd.k].e} ${DB[dd.k].block?'выбыл':DB[dd.k].n}</div>`:''}</div>`;
-    }).join('');
+    }).join(''));
     // В современных браузерах появление шестого слота анимируется отдельным
     // свойством translate через WAAPI. Его можно синхронизировать после redraw,
     // не прерывая анимации удара/комбо, которые используют transform и filter.
@@ -1659,10 +1670,12 @@ async function playFusions(S,list,ck,labelOf){
     OV={side:S,s:beforeFrame.s,st:beforeFrame.st};FZ=[];FN=-1;drawSlots();
     $('wlab').textContent=labelOf(e);
     await wait(1000);ck();
-    FK=e.id;FZ=e.src.map(i=>sd+i);drawSlots();banner(fx.e+' '+fx.n+' '+fx.e,'fz k'+(-e.id));
+    const toks=new Set((e.mem||[]).map(m=>m.t));
+    const slotsOf=f=>f.st.flatMap((g,i)=>(g||[]).some(m=>toks.has(m.t))?[i]:[]);
+    FK=e.id;FZ=slotsOf(beforeFrame).map(i=>sd+i);drawSlots();banner(fx.e+' '+fx.n+' '+fx.e,'fz k'+(-e.id));
     await wait(1900);ck();
     const afterFrame=completeFusionFrame(e.after,e.stAfter,e,sourceEntries,stablePositions,capacity,stableMeta);
-    OV={side:S,s:afterFrame.s,st:afterFrame.st};FZ=[];FN=sd+e.at;drawSlots();
+    OV={side:S,s:afterFrame.s,st:afterFrame.st};FZ=[];FN=sd+(slotsOf(afterFrame)[0]??e.at);drawSlots();
     $('wlab').textContent=fx.e+' '+fx.n+' · ⚔'+fx.a+' 🧠'+fx.t+' 🛡'+fx.d+' — освободившиеся слоты выбираются дальше';
     await wait(1100);ck();
   }
@@ -1672,7 +1685,8 @@ async function playFusions(S,list,ck,labelOf){
 async function playUnion(S,post,st,ck){
   if(!isVillainTrio(post,st)){HL=[];drawSlots();return}
   const sd=S==='me'?'m':'o';
-  HL=post.map((v,i)=>VIL.includes(v)?sd+i:null).filter(Boolean);drawSlots();
+  const seen=fitLayoutToCapacity(layT(S,true),capBoardSlots(visualSlotCapacity(S))).s;
+  HL=seen.map((v,i)=>VIL.includes(v)?sd+i:null).filter(Boolean);drawSlots();
   banner('🦹 Злодейский союз: каждому +4⚔ +2🧠 +3🛡','vil');
   $('wlab').textContent='🦹 Злодейский союз! Каждому злодею +4 ⚔ +2 🧠 +3 🛡';
   await wait(1800);ck();
@@ -2419,7 +2433,7 @@ function prefillShown(){
   if(!allDone){let last=null;for(const [sd,arr] of seq)if(arr.length)last=sd;if(last)shown[last].pop()}
   OV=null;FZ=[];FN=-1;HL=[];STL.flying=null;
   idleStrip();
-  drawSlots();drawSlots();   // второй вызов помечает слоты «уже стоят» — без появления с эффектом
+  drawSlots();$('cMe').innerHTML=$('cOpp').innerHTML='';drawSlots();   // второй вызов помечает слоты «уже стоят» — без появления с эффектом
 }
 function resumeFail(msg){
   clearTimeout(resumeTimer);resumeTimer=null;resumeSnap=null;
