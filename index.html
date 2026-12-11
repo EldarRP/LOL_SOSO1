@@ -625,7 +625,7 @@ const friendshipMembers=members=>{
 };
 const friendshipCharacterIds=members=>friendshipMembers(members).map(m=>m.c).filter(c=>Number.isInteger(c)&&c>=0&&c<CH.length);
 // Заблокированный источник остаётся на поле, но не участвует ни в одном комбо.
-const slotHasBlockedSource=(st,i)=>Array.isArray(st&&st[i])&&st[i].some(m=>m&&m.blocked===true);
+const slotHasBlockedSource=(st,i)=>Array.isArray(st&&st[i])&&st[i].some(m=>m&&(m.blocked===true||m.lock===true));
 const comboIndex=(cards,id,st)=>Array.isArray(cards)?cards.findIndex((c,i)=>c===id&&!slotHasBlockedSource(st,i)):-1;
 const friendshipExtra=members=>{let hasTwilight=false,carried=0;const kinds=new Set();friendshipMembers(members).forEach(m=>{const b=Number(m.b)||0;if(b){carried+=b;return}if(m.c===TW)hasTwilight=true;if(FRN.includes(m.c))kinds.add(m.c)});return carried+(hasTwilight&&kinds.size>=2?Math.max(0,kinds.size-2)*5:0)};
 // Единый строгий валидатор комбо: источниками могут быть только реальные карты
@@ -679,8 +679,8 @@ const RULES=[
   for(const friend of FRN){const at=comboIndex(s,friend,st);if(at>=0&&!used.has(friend)){fp.push(at);used.add(friend)}}
   return fp.length>=2?[tw,...fp]:null;
  }},
- {id:FUSID2,find:(s,st)=>comboPositions(s,COMBO_DB.get(FUSID2).members,st)},
- {id:FUSID3,find:(s,st)=>comboPositions(s,COMBO_DB.get(FUSID3).members,st)}
+ {id:FUSID2,find:(s,st)=>s.includes(FUSID2)?null:comboPositions(s,COMBO_DB.get(FUSID2).members,st)},
+ {id:FUSID3,find:(s,st)=>s.includes(FUSID3)?null:comboPositions(s,COMBO_DB.get(FUSID3).members,st)}
 ];
 // Возвращает итоговую раскладку s и список слияний ev: {k — номер карты, id, src — слоты-источники, at — слот результата, before/after — снимки раскладки}
 // Слияние запоминает исходные карты (st), чтобы комбо можно было украсть целиком.
@@ -692,7 +692,9 @@ function layX2(ents,blockRule={}){
     // Первый свободный слот существует и тогда, когда массив ещё пуст: в этом
     // случае это индекс s.length, а не -1. Иначе блокировка первого слота терялась.
     if(p<0)p=s.length;
-    const sourceMeta={c:en.c,t:en.t,b:en.b||0,blocked:!!en.blocked||!!blockRule.all||(Number(blockRule.slot)>0&&p===Number(blockRule.slot)-1),members:Array.isArray(en.members)?en.members.map(m=>({...m})):null};
+    // Украденная карта не занимает своих мест: ждёт «снизу», пока не войдёт в комбо.
+    if(String(en.t)[0]==='i'){p=8;while(s.length<=p){s.push(null);st.push(null)}}
+    const sourceMeta={c:en.c,t:en.t,b:en.b||0,blocked:!!en.blocked||!!blockRule.all||(Number(blockRule.slot)>0&&p===Number(blockRule.slot)-1),lock:Number(blockRule.lock)>0&&p===Number(blockRule.lock)-1,members:Array.isArray(en.members)?en.members.map(m=>({...m})):null};
     s[p]=en.c;st[p]=[sourceMeta];
     for(let g=0;g<8;g++){
       let hit=null;
@@ -721,6 +723,7 @@ function blockRuleForSide(S){
   const D=d&&DB[d.k];
   // Похищение переносит целую карту/комбо; его block-флаг — статус выбытия,
   // а не предварительная блокировка комбо. Предварительный запрет действует для Нокаута.
+  if(D&&D.steal&&d.slot&&!(STL&&STL.completed&&STL.completed[S]))return {all:false,slot:0,lock:Number(d.slot)};
   if(!D||!D.block||D.steal)return {all:false,slot:0};
   return {all:!!D.all,slot:Number(d.slot)||0};
 }
@@ -828,36 +831,11 @@ function findRenderedCardByIdentity(elements,side,members,card){
 }
 function stealResolutionOrder(){return firstId()===ME.id?['me','opp']:['opp','me']}
 function layoutForStealTarget(S,entries){
-  const resolved=laySideX2(S,entries);
-  const incoming=(entries||[]).filter(e=>typeof e.t==='string'&&e.t.startsWith('i'));
   const thief=S==='me'?'opp':'me';
-  if(!incoming.length||!rv()||!landDone(thief))return {s:resolved.s,st:resolved.st,ev:resolved.ev};
-  // Если входящая карта уже вошла в комбо, физический отдельный слот не нужен.
-  if((resolved.ev||[]).some(e=>(e.mem||[]).some(m=>String(m.t).startsWith('i'))))return {s:resolved.s,st:resolved.st,ev:resolved.ev};
-  const allOwnShown=(shown&&Array.isArray(shown[S])?shown[S].length:0)>=cardsOf(S).length;
-  if(allOwnShown&&STL.targets&&STL.targets[S]){
-    const completeOwn=cardsOf(S).map((c,t)=>({c,t:'o'+t}));
-    const completeEntries=withIncomingAtArrival(S,completeOwn);
-    const targetCapacity=capBoardSlots(nSide(S)+(landDone(thief)?1:0)-(STL.targets[S]?1:0));
-    const completeLayout=fitLayoutToCapacity(laySideX2(S,completeEntries),targetCapacity);
-    const count=completeLayout.s.filter(c=>c!=null).length;
-    if(count>=targetCapacity)return {s:resolved.s,st:resolved.st,ev:resolved.ev};
+  if(!entries.some(e=>String(e.t)[0]==='i')||!rv()||!landDone(thief)){
+    const r=laySideX2(S,entries);return {s:r.s,st:r.st,ev:r.ev};
   }
-  // Совпадает с отображением: входящая карта занимает нижнюю зарезервированную ячейку.
-  const slotCount=capBoardSlots(nSide(S)+1);
-  const baseCapacity=Math.max(0,slotCount-incoming.length);
-  const ownEntries=entries.filter(e=>!(typeof e.t==='string'&&e.t.startsWith('i')));
-  const ownLayout=fitLayoutToCapacity(laySideX2(S,ownEntries),baseCapacity);
-  const s=Array(slotCount).fill(null),st=Array(slotCount).fill(null);
-  for(let i=0;i<baseCapacity;i++){
-    s[i]=ownLayout.s[i]??null;
-    st[i]=ownLayout.st[i]?ownLayout.st[i].map(m=>({...m})):null;
-  }
-  incoming.forEach((entry,i)=>{
-    const at=baseCapacity+i;
-    if(at<slotCount){s[at]=Number(entry.c);st[at]=[{...entry,c:Number(entry.c)}]}
-  });
-  return {s,st,ev:resolved.ev};
+  return pinIncoming(S,entries,capBoardSlots(nSide(S)+1))
 }
 function landOfVictim(V){
   const cached=STL.targets&&STL.targets[V];
@@ -1001,13 +979,20 @@ function seqFinal(S){
   const entries=landDone(S==='me'?'opp':'me')?withIncomingAtArrival(S,own):own;
   return entries.filter(e=>!rem.has(e.t));
 }
+// Украденная карта, не вошедшая в комбо, всегда стоит в нижнем слоте колонки:
+// свой добор и кражи не заставляют её прыгать вверх-вниз.
+function pinIncoming(S,entries,cap){
+  const full=laySideX2(S,entries);
+  const at=full.st.findIndex(g=>g&&g.every(m=>String(m.t)[0]==='i'));
+  if(at<0)return fitLayoutToCapacity(full,cap);
+  const own=fitLayoutToCapacity({s:full.s.map((c,i)=>i===at?null:c),st:full.st.map((g,i)=>i===at?null:g)},cap-1);
+  const rule=blockRuleForSide(S),meta=full.st[at][0];
+  return {s:own.s.concat(full.s[at]),st:own.st.concat([[{...meta,blocked:meta.blocked||!!rule.all||Number(rule.slot)===cap}]]),ev:full.ev};
+}
 function layT(S,sh){
-  if(sh){
-    const cap=visualSlotCapacity(S);
-    if(OV&&OV.side===S)return fitLayoutToCapacity({s:OV.s,st:OV.st||[]},OV.steal?Math.min(SIZE+1,Math.max(nSide(S),OV.s.length)):cap);
-    return fitLayoutToCapacity(laySideX2(S,seqDisp(S)),cap);
-  }
-  return fitLayoutToCapacity(laySideX2(S,seqFinal(S)),visualSlotCapacity(S));
+  const cap=visualSlotCapacity(S);
+  if(sh&&OV&&OV.side===S)return fitLayoutToCapacity({s:OV.s,st:OV.st||[]},OV.steal?Math.min(SIZE+1,Math.max(nSide(S),OV.s.length)):cap);
+  return pinIncoming(S,sh?seqDisp(S):seqFinal(S),cap)
 }
 const layS=S=>layT(S,true).s;
 function resetSteal(){STL={flying:null,credited:{me:false,opp:false},targets:{me:null,opp:null},frozenTargets:{me:null,opp:null},arrivalAt:{me:null,opp:null},started:{me:false,opp:false},completed:{me:false,opp:false}}}
@@ -1060,7 +1045,7 @@ function effOf(side,i,sh,drawn){
   const inc=((T.st&&T.st[i])||[]).some(m=>m.t[0]==='i');
   const x=chr(c);let st={a:x.a,t:x.t,d:x.d},deb=null,blocked=false,combo=false;
   if(isFriendshipCombo(c)||c===FUSID){const bonus=friendshipExtra(T.st&&T.st[i]);st.a+=bonus;st.t+=bonus;st.d+=bonus}
-  if(VIL.includes(c)&&isVillainTrio(L,T.st)){st.a+=VB.a;st.t+=VB.t;st.d+=VB.d;combo=true}
+  if(VIL.includes(c)&&isVillainTrio(L,T.st)&&comboIndex(L,c,T.st)===i){st.a+=VB.a;st.t+=VB.t;st.d+=VB.d;combo=true}
   const hit=side==='me'?(opp&&opp.deb):myDeb,own=side==='me'?myDeb:(opp&&opp.deb);
   const ap=o=>{for(const k of ['a','t','d'])st[k]=Math.max(0,st[k]+((o&&o[k])||0))};
   // кража не бьёт по слоту: украденная карта просто переходит к вору
@@ -1107,7 +1092,7 @@ const rv=()=>stage==='trans'||stage==='spin'||stage==='battle';
 // Кэш анимаций относится только к текущему визуальному поколению (раунд/матч).
 // Номера источников o0/o1 повторяются в каждом раунде, поэтому одного токена недостаточно.
 let visualGeneration=0;
-let SHIFT_AFTER_STEAL=null,SHIFT_LOCK_SIDE=null; // FLIP жертвы; блок повторной перерисовки до конца цепочки анимаций
+let HOLD_SIDE=null,SHIFT_AFTER_STEAL=null,SHIFT_LOCK_SIDE=null; // FLIP жертвы; блок повторной перерисовки до конца цепочки анимаций
 const DRAWN={cMe:{},cOpp:{}};
 // Активные перелёты отменяем при смене раунда/выходе, чтобы старые Promise
 // не могли завершить перенос уже в новом матче.
@@ -1119,6 +1104,7 @@ function cancelStealAnimations(){
 // Перерисовка DOM не должна обрывать появление шестого слота.
 const SIXTH_ENTER_AT={me:0,opp:0};
 function resetVisualState(){
+  HOLD_SIDE=null;
   cancelStealAnimations();
   visualGeneration++;
   DRAWN.cMe={};
@@ -1172,6 +1158,7 @@ function drawSlots(){
   for(const [id,side] of [['cMe','me'],['cOpp','opp']]){
     // После FLIP не пересоздаём DOM жертвы, пока проигрываются комбо/союз
     // у вора: иначе даже корректная анимация обрывается следующей перерисовкой.
+    if(side===HOLD_SIDE)continue;
     if(SHIFT_LOCK_SIDE===side&&SHIFT_AFTER_STEAL!==side)continue;
     const host=$(id);
     const shiftThisSide=SHIFT_AFTER_STEAL===side,oldTops=new Map();
@@ -1187,19 +1174,6 @@ function drawSlots(){
     // Если она уже участвует в слиянии, показываем обычную раскладку.
     let pend=[];
     const thiefOf=side==='me'?'opp':'me';
-    if(rv()&&OV&&OV.side===side&&OV.steal&&landDone(thiefOf)){
-      // у этой стороны самой уже есть украденная карта, а сейчас у неё крадут: своя украденная стоит на месте, пока улетает чужая
-      pend=pendingInboxOf(side);
-    }else if(rv()&&!revealDone(side)&&landDone(thiefOf)&&!(OV&&OV.side===side)){
-      const RA=laySideX2(side,seqDisp(side));
-      if(!RA.ev.some(e=>String(e.tok)[0]==='i')){
-        layout=laySideX2(side,seqDisp(side).filter(e=>e.t[0]==='o'));
-        arr=layout.s;
-        pend=pendingInboxOf(side);
-      }
-    }
-    // Если украденная карта уже стоит в самой раскладке, вторую копию внизу не рисуем.
-    pend=pend.filter(p=>!(layout.st||[]).slice(0,capBoardSlots(visualSlotCapacity(side))-1).some(g=>(g||[]).some(m=>m.t===p.t)));
     const dd=rv()?(side==='me'?(opp&&opp.deb):myDeb):null;
     // Колонка имеет фиксированную вместимость: базовые места + реально прибывшая
     // (или летящая) украденная карта − уже покинувшая поле сущность.
@@ -1207,11 +1181,6 @@ function drawSlots(){
     const n=rv()?capBoardSlots(visualSlotCapacity(side)):SIZE;
     const reserveIncoming=pend.length?1:(STL.flying===side?1:0);
     const base=Math.max(0,n-reserveIncoming);
-    // Карта, нарисованная внизу как прибывшая, не должна повторно занять свободное место.
-  if(pend.length){
-    const tk=new Set(pend.map(p=>p.t));
-    layout={s:layout.s.map((c,i)=>i>=base&&(layout.st&&layout.st[i]||[]).some(m=>tk.has(m.t))?null:c),st:layout.st};
-  }
   layout=fitLayoutToCapacity(layout,base);arr=layout.s;
     rememberSlotHints(side,layout);
     const prev=DRAWN[id],now={},sd=side==='me'?'m':'o';
@@ -1613,6 +1582,8 @@ async function stealFly(V,l,stableMembers,ck){
         safe(()=>{STL.started[V]=false;STL.flying=null;SHIFT_LOCK_SIDE=null});
       }
       safe(()=>{OV=null});
+  // Если украденная карта сразу достраивает комбо, вора не перерисовываем: слияние покажет playFusions.
+  safe(()=>{HOLD_SIDE=laySideX2(T,seqDisp(T)).ev.some(e=>(e.mem||[]).some(m=>String(m.t)[0]==='i'))?T:null});
       safe(()=>{if(typeof snapSave==='function')snapSave()});
       safe(()=>drawSlots());
     }
@@ -1695,6 +1666,7 @@ function completeFusionFrame(snapshot, snapshotSt, event, sourceEntries, stableP
 }
 // Проигрывает слияния на стороне S по очереди. labelOf(e) — подпись под колесом на первом шаге.
 async function playFusions(S,list,ck,labelOf){
+  HOLD_SIDE=null;
   const sd=S==='me'?'m':'o';
   const sourceEntries=seqDisp(S);
   const stableLayout=laySideX2(S,sourceEntries);
@@ -1723,7 +1695,7 @@ async function playUnion(S,post,st,ck){
   if(!isVillainTrio(post,st)){HL=[];drawSlots();return}
   const sd=S==='me'?'m':'o';
   const seen=fitLayoutToCapacity(layT(S,true),capBoardSlots(visualSlotCapacity(S))).s;
-  HL=seen.map((v,i)=>VIL.includes(v)?sd+i:null).filter(Boolean);drawSlots();
+  HL=seen.map((v,i)=>VIL.includes(v)&&seen.indexOf(v)===i?sd+i:null).filter(Boolean);drawSlots();
   banner('🦹 Злодейский союз: каждому +4⚔ +2🧠 +3🛡','vil');
   $('wlab').textContent='🦹 Злодейский союз! Каждому злодею +4 ⚔ +2 🧠 +3 🛡';
   await wait(1800);ck();
@@ -1762,7 +1734,7 @@ async function executeSteal(V,l,ck){
   const RT=laySideX2(T,seqDisp(T)),postT=RT.s;
   const fuseT=RT.ev.filter(e=>(e.mem||[]).some(m=>String(m.t).startsWith('i')));
   if(fuseT.length)await playFusions(T,fuseT,ck,()=>'🦹 Украденная карта складывается с картами вора');
-  else drawSlots();
+  else{HOLD_SIDE=null;drawSlots()}
   const vilT=isVillainTrio(postT,RT.st)&&!isVillainTrio(preT,preTLayout.st);
   if(vilT){if(T==='me')countCombo(1);await playUnion(T,postT,RT.st,ck)}
   else if(!fuseT.length){await wait(600);ck()}
@@ -1778,7 +1750,7 @@ function recoverFailedSteal(V,error){
     if(!STL.frozenTargets)STL.frozenTargets={me:null,opp:null};
     STL.targets[V]=null;STL.frozenTargets[V]=null;STL.completed[V]=true;
   }
-  STL.started[V]=false;STL.flying=null;OV=null;FZ=[];FN=-1;HL=[];
+  HOLD_SIDE=null;STL.started[V]=false;STL.flying=null;OV=null;FZ=[];FN=-1;HL=[];
   SHIFT_AFTER_STEAL=null;SHIFT_LOCK_SIDE=null;
   SLOT_HINT[V].clear();
   try{drawSlots()}catch(renderError){console.error('Ошибка восстановления поля после кражи:',renderError)}
