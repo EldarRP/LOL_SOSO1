@@ -939,9 +939,9 @@ const boardTarget=S=>capBoardSlots(nSide(S)+(landDone(S==='me'?'opp':'me')?1:0)-
 // Временная вместимость до завершения полёта: пока исходная карта ещё видна,
 // не убираем её слот заранее. Одновременно не раздуваем колонку по длине массива.
 function visualSlotCapacity(S){
-  const incoming=pendingInboxOf(S).length>0||STL.flying===S;
-  // Физические ячейки не схлопываются до завершения перелёта; лимит завершения считается отдельно.
-  return capBoardSlots(nSide(S)+(incoming?1:0));
+  const received=STL.flying===S||inboxOf(S).length>0;
+  // Свой слот убираем только после перелёта: до этого карта ещё стоит на месте.
+  return capBoardSlots(nSide(S)+(received?1:0)-(landDone(S)?1:0));
 }
 // Любой кадр/раскладка приводится к конечной вместимости. Если старое состояние
 // содержит лишние индексы, они могут заполнить свободные места, но не создают новые слоты.
@@ -960,6 +960,10 @@ function fitLayoutToCapacity(layout,capacity){
     if(src[i]==null)continue;
     if(i>=cap){overflow.push(i);continue}
     s[i]=src[i];st[i]=srcSt[i]?srcSt[i].map(item=>({...item})):null;
+  }
+  for(const i of overflow){
+    const at=s.indexOf(null);if(at<0)break;
+    s[at]=src[i];st[at]=srcSt[i]?srcSt[i].map(item=>({...item})):null;
   }
   return {s,st,overflow};
 }
@@ -1153,7 +1157,16 @@ function patchSlots(host,html){
     const old=host.children[i];
     if(!old)host.appendChild(n);else if(old._sig!==n._sig)host.replaceChild(n,old);
   });
-  while(host.children.length>next.length)host.lastElementChild.remove();
+  while(host.children.length>next.length){
+    const el=host.lastElementChild,r=el.getBoundingClientRect(),c=el.cloneNode(true);
+    el.remove();
+    if(!r.height||!c.animate||el.classList.contains('f'))continue;
+    c.removeAttribute('data-i');c.removeAttribute('data-key');
+    Object.assign(c.style,{position:'fixed',left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',margin:'0',pointerEvents:'none',zIndex:'5'});
+    document.body.appendChild(c);
+    c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'scale(.7)'}],{duration:350,easing:'ease-in',fill:'forwards'});
+    setTimeout(()=>c.remove(),360);
+  }
 }
 function drawSlots(){
   for(const [id,side] of [['cMe','me'],['cOpp','opp']]){
@@ -1194,7 +1207,12 @@ function drawSlots(){
     const n=rv()?capBoardSlots(visualSlotCapacity(side)):SIZE;
     const reserveIncoming=pend.length?1:(STL.flying===side?1:0);
     const base=Math.max(0,n-reserveIncoming);
-    layout=fitLayoutToCapacity(layout,base);arr=layout.s;
+    // Карта, нарисованная внизу как прибывшая, не должна повторно занять свободное место.
+  if(pend.length){
+    const tk=new Set(pend.map(p=>p.t));
+    layout={s:layout.s.map((c,i)=>i>=base&&(layout.st&&layout.st[i]||[]).some(m=>tk.has(m.t))?null:c),st:layout.st};
+  }
+  layout=fitLayoutToCapacity(layout,base);arr=layout.s;
     rememberSlotHints(side,layout);
     const prev=DRAWN[id],now={},sd=side==='me'?'m':'o';
     const sixthWasVisible=!!host.querySelector('.slot[data-i="'+(SIZE+1)+'"]');
@@ -1645,12 +1663,17 @@ function completeFusionFrame(snapshot, snapshotSt, event, sourceEntries, stableP
     groups.push({i,target,pinned,participant,c:initial.s[i],st:initial.st[i]});
   }
   const s=Array(capacity).fill(null),st=Array(capacity).fill(null);
-  groups.sort((a,b)=>(a.pinned===b.pinned?0:(a.pinned?-1:1))||a.i-b.i);
+  // home — самый верхний слот, где участники карты уже стоят на экране (-1: карта новая).
+  groups.forEach(g=>{
+    const h=(g.st||[]).map(m=>stablePositions&&stablePositions.get(m&&m.t)).filter(Number.isInteger);
+    g.home=h.length?Math.min(...h):-1;
+  });
+  groups.sort((a,b)=>(b.pinned-a.pinned)||((b.home>=0)-(a.home>=0))||a.i-b.i);
   for(const g of groups){
     let at=g.pinned&&g.target>=0&&g.target<capacity&&s[g.target]==null?g.target:-1;
     // Сами источники комбо остаются в своих кадрах до слияния.
     // Новые посторонние карты, которых ещё не было на поле, занимают первый свободный слот.
-    if(at<0&&g.participant&&g.i>=0&&g.i<capacity&&s[g.i]==null)at=g.i;
+    if(at<0&&g.participant&&g.home>=0&&g.home<capacity&&s[g.home]==null)at=g.home;
     if(at<0)at=s.indexOf(null);
     if(at<0)continue;
     s[at]=g.c;st[at]=g.st?g.st.map(m=>({...m})):null;
