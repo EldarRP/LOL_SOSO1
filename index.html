@@ -1136,6 +1136,7 @@ function layTop(el){
 }
 // Меняем только изменившиеся слоты: у остальных узел остаётся, и анимация не обрывается.
 function patchSlots(host,html){
+  const h0=host.offsetHeight;   // высота колонки до перерисовки (с учётом идущей анимации)
   const t=document.createElement('template');t.innerHTML=html;
   const next=Array.from(t.content.children);
   next.forEach((n,i)=>{
@@ -1152,6 +1153,18 @@ function patchSlots(host,html){
     document.body.appendChild(c);
     c.animate([{opacity:1,transform:'none'},{opacity:0,transform:'scale(.7)'}],{duration:350,easing:'ease-in',fill:'forwards'});
     setTimeout(()=>c.remove(),360);
+  }
+  // Число слотов изменилось: высота колонки меняется плавно, а не скачком (иначе вся страница дёргается).
+  if(h0>0&&typeof host.animate==='function'&&!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches)){
+    host.getAnimations().filter(a=>a.id==='colh').forEach(a=>a.cancel());
+    const h1=host.offsetHeight;
+    if(Math.abs(h1-h0)>3){
+      host.style.overflowY='clip';
+      const a=host.animate([{height:h0+'px'},{height:h1+'px'}],{duration:420,easing:'cubic-bezier(.3,.7,.2,1)'});
+      a.id='colh';
+      const done=()=>{if(!host.getAnimations().some(x=>x.id==='colh'&&x.playState==='running'))host.style.overflowY=''};
+      a.onfinish=done;a.oncancel=done;
+    }
   }
 }
 function drawSlots(){
@@ -1249,7 +1262,7 @@ function drawSlots(){
           try{
             if(typeof el.animate==='function'){
               el.animate([{transform:`translateY(${delta}px)`},{transform:'translateY(0px)'}],
-                {duration:560,easing:'cubic-bezier(.2,.8,.2,1)'});
+                {duration:560,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
             }else{
               // Старые WebView без Web Animations API: рендер поля остаётся рабочим.
               el.style.transition='none';
