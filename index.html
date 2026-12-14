@@ -1160,7 +1160,7 @@ function patchSlots(host,html){
     const h1=host.offsetHeight;
     if(Math.abs(h1-h0)>3){
       host.style.overflowY='clip';
-      const a=host.animate([{height:h0+'px'},{height:h1+'px'}],{duration:420,easing:'cubic-bezier(.3,.7,.2,1)'});
+      const a=host.animate([{height:h0+'px'},{height:h1+'px'}],{duration:560,delay:150,easing:'cubic-bezier(.4,0,.2,1)',fill:'backwards'});
       a.id='colh';
       const done=()=>{if(!host.getAnimations().some(x=>x.id==='colh'&&x.playState==='running'))host.style.overflowY=''};
       a.onfinish=done;a.oncancel=done;
@@ -1262,7 +1262,7 @@ function drawSlots(){
           try{
             if(typeof el.animate==='function'){
               el.animate([{transform:`translateY(${delta}px)`},{transform:'translateY(0px)'}],
-                {duration:560,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});
+                {duration:720,delay:150,easing:'cubic-bezier(.4,0,.2,1)',fill:'backwards'});
             }else{
               // Старые WebView без Web Animations API: рендер поля остаётся рабочим.
               el.style.transition='none';
@@ -1518,7 +1518,7 @@ function update(){
 // Полёт украденной карты: целая карточка из слота жертвы в последний слот вора
 async function stealFly(V,l,stableMembers,ck){
   const T=V==='me'?'opp':'me';
-  let srcEl=null,g=null,animation=null,transferResolved=false,cancelled=false;
+  let srcEl=null,g=null,animation=null,transferResolved=false,cancelled=false,scrolledFor=null;
   const safe=fn=>{try{fn()}catch(e){console.error('Ошибка очистки анимации кражи:',e)}};
   try{
     const sourceLayout=OV&&OV.side===V&&Array.isArray(OV.st)?OV:laySideX2(V,seqDisp(V));
@@ -1542,10 +1542,10 @@ async function stealFly(V,l,stableMembers,ck){
     srcEl.style.visibility='hidden';
     const box=el=>{const r=el.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight,[tx=0,ty=0]=(getComputedStyle(el).translate||'').split(' ').map(v=>parseFloat(v)||0);
       return {left:r.left+r.width/2-w/2-tx,top:r.top+r.height/2-h/2-ty,width:w,height:h}};
-    const a=box(srcEl),b=box(dstEl);
+    const a=box(srcEl),b=box(dstEl),sx=scrollX,sy=scrollY;
     g=document.createElement('div');
     g.className='slot f ghost r'+rar(val);
-    g.style.cssText=`position:fixed;left:${a.left}px;top:${a.top}px;width:${a.width}px;height:${a.height}px;margin:0;z-index:80;pointer-events:none;overflow:hidden`;
+    g.style.cssText=`position:absolute;left:${a.left+sx}px;top:${a.top+sy}px;width:${a.width}px;height:${a.height}px;margin:0;z-index:80;pointer-events:none;overflow:hidden`;
     const flightCap=capBoardSlots(visualSlotCapacity(T)),flightBase=Math.max(0,flightCap-1);
     const flightLayout=fitLayoutToCapacity(laySideX2(T,seqDisp(T)),flightBase);
     const flightFree=flightLayout.s.findIndex(v=>v==null),flightSlot=flightFree>=0?flightFree+1:flightBase+1;
@@ -1553,6 +1553,13 @@ async function stealFly(V,l,stableMembers,ck){
     g.innerHTML=cardInnerPen(val,T,flightSlot,flightBonus);
     document.body.appendChild(g);
     const dx=b.left-a.left,dy=b.top-a.top;
+// Нижний слот вора может быть за краем экрана: плавно прокручиваем страницу, чтобы посадка была видна.
+const reduce=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+const maxScroll=Math.max(0,document.documentElement.scrollHeight-innerHeight);
+let scrollTarget=sy;
+if(b.top+b.height+24>innerHeight)scrollTarget=Math.min(maxScroll,sy+b.top+b.height+24-innerHeight);
+else if(b.top<16)scrollTarget=Math.max(0,sy+b.top-24);
+if(Math.abs(scrollTarget-sy)>4){scrolledFor={from:sy,to:scrollTarget};window.scrollTo({top:scrollTarget,behavior:reduce?'auto':'smooth'})}
     $('wlab').textContent='🦹 '+chr(val).n+' переходит к '+(T==='me'?'тебе':'сопернику');
     try{
       animation=g.animate([
@@ -1576,6 +1583,7 @@ async function stealFly(V,l,stableMembers,ck){
   }finally{
     safe(()=>{if(animation)activeStealAnimations.delete(animation)});
     safe(()=>{if(g)g.remove()});
+  safe(()=>{if(scrolledFor){const sf=scrolledFor;setTimeout(()=>{if(Math.abs(scrollY-sf.to)<8)window.scrollTo({top:sf.from,behavior:'smooth'})},700)}});
     safe(()=>{if(srcEl)srcEl.style.visibility=''});
     // finally запускается и после cancel/leave. Сначала проверяем эпоху:
     // старый перелёт не должен писать в STL, DOM или снимок следующего матча.
@@ -1678,6 +1686,26 @@ function completeFusionFrame(snapshot, snapshotSt, event, sourceEntries, stableP
   return fitLayoutToCapacity({s,st},capacity);
 }
 // Проигрывает слияния на стороне S по очереди. labelOf(e) — подпись под колесом на первом шаге.
+// Участники слияния летят к слоту комбо и уменьшаются, а не просто исчезают.
+async function mergeFly(S,srcIdx,dstIdx){
+  const out=[];
+  try{
+    const host=$(S==='me'?'cMe':'cOpp'),els=Array.from(host.children),dst=els[dstIdx];
+    if(!dst||typeof dst.animate!=='function'||(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches))return out;
+    const dr=dst.getBoundingClientRect(),sx=scrollX,sy=scrollY,anims=[];
+    for(const i of srcIdx){
+      const el=els[i];if(i===dstIdx||!el||!el.classList.contains('f'))continue;
+      const r=el.getBoundingClientRect(),c=el.cloneNode(true);
+      c.removeAttribute('data-i');c.removeAttribute('data-key');
+      Object.assign(c.style,{position:'absolute',left:(r.left+sx)+'px',top:(r.top+sy)+'px',width:r.width+'px',height:r.height+'px',margin:'0',zIndex:'70',pointerEvents:'none',animation:'none',transition:'none'});
+      document.body.appendChild(c);el.style.visibility='hidden';out.push({c,el});
+      anims.push(c.animate([{transform:'translate(0px,0px) scale(1)',opacity:1},{transform:'translate('+(dr.left-r.left)+'px,'+(dr.top-r.top)+'px) scale(.6)',opacity:.2}],{duration:520,easing:'cubic-bezier(.5,0,.2,1)',fill:'forwards'}).finished.catch(()=>{}));
+    }
+    await Promise.all(anims);
+  }catch(e){console.warn('Полёт слияния недоступен:',e)}
+  return out;
+}
+const endMergeFly=l=>(l||[]).forEach(({c,el})=>{try{c.remove();el.style.visibility=''}catch(e){}});
 async function playFusions(S,list,ck,labelOf){
   HOLD_SIDE=null;
   const sd=S==='me'?'m':'o';
@@ -1695,9 +1723,12 @@ async function playFusions(S,list,ck,labelOf){
     const toks=new Set((e.mem||[]).map(m=>m.t));
     const slotsOf=f=>f.st.flatMap((g,i)=>(g||[]).some(m=>toks.has(m.t))?[i]:[]);
     FK=e.id;FZ=slotsOf(beforeFrame).map(i=>sd+i);drawSlots();banner(fx.e+' '+fx.n+' '+fx.e,'fz k'+(-e.id));
-    await wait(1900);ck();
     const afterFrame=completeFusionFrame(e.after,e.stAfter,e,sourceEntries,stablePositions,capacity,stableMeta);
-    OV={side:S,s:afterFrame.s,st:afterFrame.st};FZ=[];FN=sd+(slotsOf(afterFrame)[0]??e.at);drawSlots();
+    const comboSlot=slotsOf(afterFrame)[0]??e.at;
+    await wait(1350);ck();
+    const fly=await mergeFly(S,slotsOf(beforeFrame),comboSlot);
+    try{ck()}catch(err){endMergeFly(fly);throw err}
+    OV={side:S,s:afterFrame.s,st:afterFrame.st};FZ=[];FN=sd+comboSlot;drawSlots();endMergeFly(fly);
     $('wlab').textContent=fx.e+' '+fx.n+' · ⚔'+fx.a+' 🧠'+fx.t+' 🛡'+fx.d+' — освободившиеся слоты выбираются дальше';
     await wait(1100);ck();
   }
